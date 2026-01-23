@@ -19,10 +19,6 @@ spark = SparkSession.builder \
 spark.sparkContext.setLogLevel("INFO")
 
 
-
-
-spark.sparkContext.setLogLevel("INFO")  
-
 schema = StructType([
     StructField("id_transaction", StringType()),
     StructField("type_transaction", StringType()),
@@ -30,8 +26,21 @@ schema = StructType([
     StructField("devise", StringType()),
     StructField("date", StringType()),
     StructField("lieu", StringType()),
-    StructField("moyen_paiement", StringType())
+    StructField("moyen_paiement", StringType()),
+    StructField("details", StructType([
+        StructField("produit", StringType()),
+        StructField("quantite", IntegerType()),
+        StructField("prix_unitaire", DoubleType())
+    ])),
+    StructField("utilisateur", StructType([
+        StructField("id_utilisateur", StringType()),
+        StructField("nom", StringType()),
+        StructField("adresse", StringType()),
+        StructField("email", StringType())
+    ]))
 ])
+
+
 
 df = spark.readStream \
     .format("kafka") \
@@ -44,23 +53,26 @@ df = spark.readStream \
 
 df = df.select(from_json(col("value").cast("string"), schema).alias("d")).select("d.*")
 
-df = df.filter(col("moyen_paiement") != "erreur") \
-       .filter(col("lieu").isNotNull()) \
-       .withColumn("montant_eur", col("montant") * 0.92) \
-       .withColumn("date_ts", to_timestamp("date")) \
-       .withColumn("date_paris", from_utc_timestamp(col("date_ts"), "Europe/Paris"))
+# Traitements
+df_transformed = df \
+    .filter(col("moyen_paiement") != "erreur") \
+    .filter(col("lieu").isNotNull()) \
+    .filter(col("utilisateur.adresse").isNotNull()) \
+    .withColumn("montant_eur", col("montant") * 0.92) \
+    .withColumn("date_ts", to_timestamp("date")) \
+    .withColumn("date_paris", from_utc_timestamp(col("date_ts"), "Europe/Paris"))
 
-query_minio = df.writeStream \
+# Écriture vers MinIO
+query_minio = df_transformed.writeStream \
     .format("parquet") \
     .option("path", "s3a://warehouse/transactions") \
-    .option("checkpointLocation", "s3a://warehouse/checkpoints") \
+    .option("checkpointLocation", "/tmp/spark-checkpoints") \
     .outputMode("append") \
     .trigger(processingTime='10 seconds') \
     .start()
 
-
-
-query_console = df.writeStream \
+# Écriture sur console
+query_console = df_transformed.writeStream \
     .outputMode("append") \
     .format("console") \
     .option("truncate", "false") \
